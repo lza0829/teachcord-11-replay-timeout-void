@@ -80,6 +80,26 @@ button {
 }
 button:hover { border-color: var(--accent); }
 button.warn { background: var(--estop); color: #fff; border-color: var(--estop); }
+button.go { background: var(--ok); color: #fff; border-color: var(--ok); }
+.statline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  margin-bottom: 14px;
+  font-size: 14px;
+}
+.lamp { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; }
+.lamp i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #9aa7b3;
+  display: inline-block;
+}
+.lamp.on { color: var(--estop); }
+.lamp.on i { background: var(--estop); box-shadow: 0 0 9px rgba(217, 74, 43, 0.8); }
+.badmsg { border-left: 4px solid var(--estop); }
 .hint { color: var(--muted); font-size: 13px; }
 .ok { color: var(--ok); font-weight: 700; }
 .bad { color: var(--estop); font-weight: 700; }

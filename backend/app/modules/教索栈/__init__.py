@@ -5,6 +5,8 @@ import hashlib
 import time
 from typing import Any
 
+from app.modules import 回放超时作废
+
 
 DDL = """
 CREATE TABLE IF NOT EXISTS 录点链 (
@@ -18,7 +20,9 @@ CREATE TABLE IF NOT EXISTS 回放轨 (
   轨号 TEXT PRIMARY KEY,
   链号 TEXT NOT NULL,
   进度序 INTEGER NOT NULL,
-  态 TEXT NOT NULL
+  态 TEXT NOT NULL,
+  截止时 REAL NOT NULL DEFAULT 0,
+  臂号 TEXT NOT NULL DEFAULT '臂甲'
 );
 CREATE TABLE IF NOT EXISTS 急停栓 (
   栓号 TEXT PRIMARY KEY,
@@ -62,6 +66,7 @@ CREATE TABLE IF NOT EXISTS 半截脏 (
 
 def 初始化(c) -> None:
     c.executescript(DDL)
+    回放超时作废.初始化(c)
     c.commit()
 
 
@@ -92,6 +97,7 @@ def 清场归零(c) -> dict:
     )
     c.execute("DELETE FROM 半截脏")
     c.execute("INSERT INTO 半截脏(键,脏) VALUES('录点',0)")
+    回放超时作废.清场(c)
     c.commit()
     return {"ok": True, "急停": "松", "围栏": 1}
 
@@ -117,30 +123,8 @@ def 灌一撮录点(c, 条数: int = 3) -> dict:
 
 
 def 开回放(c) -> dict:
-    栓 = c.execute("SELECT 态 FROM 急停栓 WHERE 栓号='栓甲'").fetchone()
-    if 栓 and 栓["态"] == "扳":
-        return {"ok": False, "错码": "急停已扳"}
-    点 = c.execute(
-        "SELECT COUNT(*) FROM 录点链 WHERE 臂号='臂甲' AND 态='活'"
-    ).fetchone()[0]
-    if 点 == 0:
-        return {"ok": False, "错码": "无活录点"}
-    栏 = c.execute("SELECT 态 FROM 围栏区 WHERE 区号='区甲'").fetchone()
-    if 栏 and 栏["态"] != "开":
-        return {"ok": False, "错码": "围栏已封"}
-    ts = _now()
-    轨号 = f"轨-{int(ts)}"
-    c.execute("UPDATE 回放轨 SET 态='停' WHERE 态='放'")
-    c.execute(
-        "INSERT INTO 回放轨(轨号,链号,进度序,态) VALUES(?,?,?,?)",
-        (轨号, "链甲", 点, "放"),
-    )
-    c.execute(
-        "INSERT INTO 回放账(账号,轨号,结果,时) VALUES(?,?,?,?)",
-        (f"账-{轨号}", 轨号, "放成", ts),
-    )
-    c.commit()
-    return {"ok": True, "轨号": 轨号, "进度序": 点}
+    # 已挂回放超时作废模块：同窗扫废、超时窗、对撞失败闭都在模块内。
+    return 回放超时作废.开回放(c)
 
 
 def 扳急停(c) -> dict:
@@ -170,6 +154,21 @@ def 半截录点(c) -> dict:
 
 
 def 教索核(c) -> dict:
+    try:
+        补 = 回放超时作废.教索核补(c)
+    except Exception as e:  # 超时扫描失败闭：宁可未齐，不可假绿
+        补 = {
+            "臂号": "臂甲",
+            "轨态": "未知",
+            "作废证": "未知",
+            "证号": "",
+            "超时世代": 0,
+            "超时灯": "亮",
+            "漏证": 1,
+            "悬空证": 1,
+            "超时未废": 1,
+            "扫描错": str(e),
+        }
     活点 = c.execute("SELECT COUNT(*) FROM 录点链 WHERE 态='活'").fetchone()[0]
     放中 = c.execute("SELECT COUNT(*) FROM 回放轨 WHERE 态='放'").fetchone()[0]
     栓 = c.execute("SELECT 态 FROM 急停栓 WHERE 栓号='栓甲'").fetchone()
@@ -180,9 +179,10 @@ def 教索核(c) -> dict:
     半截脏 = bool(脏 and 脏[0])
     急停松 = 急停态 == "松"
     围栏开 = 围栏态 == "开"
-    # 急停扳起时允许无放中；半截脏则未齐
-    核对位 = "通过" if (not 半截脏 and 围栏开 and (急停松 or 放中 == 0)) else "未齐"
-    return {
+    超废齐 = 补["漏证"] == 0 and 补["悬空证"] == 0 and 补["超时未废"] == 0
+    # 急停扳起时允许无放中；半截脏或超废不齐则未齐
+    核对位 = "通过" if (not 半截脏 and 围栏开 and (急停松 or 放中 == 0) and 超废齐) else "未齐"
+    出 = {
         "核对位": 核对位,
         "录点活": 活点,
         "回放中": 放中,
@@ -191,7 +191,11 @@ def 教索核(c) -> dict:
         "半截脏": 半截脏,
         "急停松": 急停松,
         "围栏开": 围栏开,
+        **补,
     }
+    if 补.get("超时未废"):
+        出["错码"] = "回放超时未废"
+    return 出
 
 
 def 列表(c, 名: str) -> list[dict[str, Any]]:
@@ -204,6 +208,7 @@ def 列表(c, 名: str) -> list[dict[str, Any]]:
         "传感册",
         "回放账",
         "空桩",
+        "超时作废簿",
     }
     if 名 not in 允许:
         raise ValueError(f"未知表:{名}")
@@ -212,6 +217,18 @@ def 列表(c, 名: str) -> list[dict[str, Any]]:
 
 
 def 情概况(c) -> dict:
+    try:
+        补 = 回放超时作废.情概况补(c)
+    except Exception as e:  # 失败闭：灯亮、不画放成
+        补 = {
+            "超时灯": "亮",
+            "超废证": -1,
+            "超时窗秒": -1,
+            "最新轨号": "",
+            "最新轨态": "未知",
+            "最新证号": "",
+            "扫描错": str(e),
+        }
     return {
         "录点活": c.execute("SELECT COUNT(*) FROM 录点链 WHERE 态='活'").fetchone()[0],
         "回放中": c.execute("SELECT COUNT(*) FROM 回放轨 WHERE 态='放'").fetchone()[0],
@@ -221,4 +238,5 @@ def 情概况(c) -> dict:
         "围栏开": c.execute("SELECT COUNT(*) FROM 围栏区 WHERE 态='开'").fetchone()[0],
         "回放账": c.execute("SELECT COUNT(*) FROM 回放账").fetchone()[0],
         "空桩": c.execute("SELECT COUNT(*) FROM 空桩").fetchone()[0],
+        **补,
     }

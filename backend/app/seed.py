@@ -1,5 +1,7 @@
+import os
+
 from app.db import 连接
-from app.modules import 教索栈
+from app.modules import 教索栈, 回放超时作废
 
 空桩说明 = {
     "半截录点回滚": "空桩待实装",
@@ -9,7 +11,6 @@ from app.modules import 教索栈
     "跨区串点禁": "空桩待实装",
     "录点世代钉": "空桩待实装",
     "满链拒录": "空桩待实装",
-    "回放超时作废": "空桩待实装",
     "轨迹哈希对拍": "空桩待实装",
     "只读链禁改": "空桩待实装",
     "序空洞搁置": "空桩待实装",
@@ -40,5 +41,9 @@ def 初始化库() -> None:
             教索栈.清场归零(c)
         else:
             c.commit()
+        # seed 短超时可触发：环境变量 超废窗秒 注入短超时窗
+        窗 = os.environ.get("超废窗秒")
+        if 窗:
+            回放超时作废.注入短超时(c, float(窗))
     finally:
         c.close()

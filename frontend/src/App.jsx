@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react'
 
-const PAGES = ["教索屏", "录点链", "回放轨", "急停栓", "围栏区", "关节态", "传感册", "教索核"]
+const PAGES = ["教索屏", "录点链", "回放轨", "超废簿", "急停栓", "围栏区", "关节态", "传感册", "教索核"]
 const LIST_MAP = {
   录点链: '录点链',
   回放轨: '回放轨',
+  超废簿: '超时作废簿',
   急停栓: '急停栓',
   围栏区: '围栏区',
   关节态: '关节态',
@@ -30,17 +31,51 @@ function 回执文案(path, r) {
     const list = rows.map((x) => `${x.点号}（序 ${x.序}）`).join('、')
     return `已灌录点 ${rows.length} 条${list ? '：' + list : '。'}`
   }
-  if (path.includes('开回放')) return `已开回放。轨号 ${r.轨号 || '—'}，进度序 ${r.进度序 ?? '—'}。`
+  if (path.includes('续放')) return `续放已成。轨号 ${r.轨号 || '—'}，放成。`
+  if (path.includes('开回放')) return `已开回放。轨号 ${r.轨号 || '—'}，进度序 ${r.进度序 ?? '—'}，超时窗 ${r.超时窗秒 ?? '—'} 秒。`
+  if (path.includes('注入短超时')) return `已注入短超时 ${r.超时窗秒 ?? '—'} 秒。`
+  if (path.includes('超时扫描')) {
+    const 废 = r.废轨 || []
+    const list = 废.map((x) => `${x.轨号}（${x.证号}）`).join('、')
+    return `超时扫描完成。新废 ${废.length} 轨${list ? '：' + list : '。'}`
+  }
   if (path.includes('扳急停')) return `急停已扳。打断回放轨 ${r.打断轨 ?? 0} 条。`
   if (path.includes('松急停')) return `急停已松。`
   if (path.includes('半截录点')) return r.半截脏 ? '已打半截录点脏标，教索核会未齐。' : '半截录点已执行。'
   return '操作完成。'
 }
 
+function 表格({ rows }) {
+  const cols = rows[0] ? Object.keys(rows[0]) : []
+  if (!cols.length) return <p className="hint">暂无行。</p>
+  return (
+    <table>
+      <thead>
+        <tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr>
+      </thead>
+      <tbody>
+        {rows.map((row, i) => (
+          <tr key={i}>
+            {cols.map((c) => (
+              <td
+                key={c}
+                className={c === '态' ? (row[c] === '废' ? 'bad' : row[c] === '成' ? 'ok' : '') : ''}
+              >
+                {String(row[c])}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 export default function App() {
   const [page, setPage] = useState('教索屏')
   const [概, set概] = useState(null)
   const [rows, setRows] = useState([])
+  const [证行, set证行] = useState([])
   const [核, set核] = useState(null)
   const [msg, setMsg] = useState('')
 
@@ -50,16 +85,27 @@ export default function App() {
     if (page === '教索核') {
       set核(await api('/api/教索核'))
       setRows([])
+      set证行([])
     } else if (LIST_MAP[page]) {
       setRows(await api('/api/列表/' + LIST_MAP[page]))
       set核(null)
+      // 回放轨页与超废簿同刷：轨侧行与簿侧证同一节拍取回
+      if (page === '回放轨') set证行(await api('/api/列表/超时作废簿'))
+      else set证行([])
     } else {
       setRows([])
       set核(null)
+      set证行([])
     }
   }, [page])
 
   useEffect(() => { refresh().catch((e) => setMsg(String(e))) }, [refresh])
+
+  // 教索屏超时灯与回放轨页同刷：同一轮询节拍，灯只由后端真废轨点亮
+  useEffect(() => {
+    const t = setInterval(() => { refresh().catch(() => {}) }, 1000)
+    return () => clearInterval(t)
+  }, [refresh])
 
   async function act(path, body) {
     setMsg('')
@@ -72,7 +118,14 @@ export default function App() {
     }
   }
 
-  const cols = rows[0] ? Object.keys(rows[0]) : []
+  const 证图 = Object.fromEntries(证行.map((z) => [z.轨号, z]))
+  const 轨行 = page === '回放轨'
+    ? rows.map((t) => ({
+        ...t,
+        证号: 证图[t.轨号]?.证号 ?? '—',
+        超时世代: 证图[t.轨号]?.超时世代 ?? '—',
+      }))
+    : rows
 
   return (
     <div className="shell">
@@ -80,7 +133,7 @@ export default function App() {
         <div>
           <p className="eyebrow">机器人示教控制</p>
           <h1>教索</h1>
-          <p className="lede">录点成链，回放受急停与围栏约束。</p>
+          <p className="lede">录点成链，回放受急停与围栏约束；超时必废，作废出证。</p>
         </div>
         <div className="stats">
           <div><b>{概?.录点活 ?? '—'}</b><span>录点活</span></div>
@@ -93,15 +146,27 @@ export default function App() {
         {page === '教索屏' && (
           <section>
             <h2>教索屏</h2>
+            <div className="statline">
+              <span className={`lamp ${概?.超时灯 === '亮' ? 'on' : ''}`}>
+                <i />超时灯 {概?.超时灯 ?? '—'}
+              </span>
+              <span>最新轨 {概?.最新轨号 || '—'}</span>
+              <span>轨态 {概?.最新轨态 || '—'}</span>
+              <span>作废证 {概?.最新证号 || '—'}</span>
+              <span>超时窗 {概?.超时窗秒 ?? '—'} 秒</span>
+            </div>
             <div className="actions">
               <button onClick={() => act('/api/清场归零')}>清场归零</button>
               <button onClick={() => act('/api/灌一撮录点', { 条数: 3 })}>灌一撮录点</button>
               <button onClick={() => act('/api/开回放')}>开回放</button>
+              <button className="go" onClick={() => act('/api/续放')}>续放</button>
+              <button onClick={() => act('/api/注入短超时', { 秒: 0.2 })}>注入短超时</button>
+              <button onClick={() => act('/api/超时扫描')}>超时扫描</button>
               <button className="warn" onClick={() => act('/api/扳急停')}>扳急停</button>
               <button onClick={() => act('/api/松急停')}>松急停</button>
               <button onClick={() => act('/api/半截录点')}>半截录点</button>
             </div>
-            <p className="hint">先清场灌点，再开回放；急停扳起后回放须停。</p>
+            <p className="hint">先清场灌点，再开回放；超时窗内续放方成，过窗必废出证。急停扳起后回放须停。</p>
           </section>
         )}
 
@@ -124,7 +189,13 @@ export default function App() {
             <h2>{page}</h2>
             <div className="actions">
               {page === '录点链' && <button onClick={() => act('/api/灌一撮录点', { 条数: 3 })}>灌一撮录点</button>}
-              {page === '回放轨' && <button onClick={() => act('/api/开回放')}>开回放</button>}
+              {page === '回放轨' && (
+                <>
+                  <button onClick={() => act('/api/开回放')}>开回放</button>
+                  <button className="go" onClick={() => act('/api/续放')}>续放</button>
+                  <button onClick={() => act('/api/超时扫描')}>超时扫描</button>
+                </>
+              )}
               {page === '急停栓' && (
                 <>
                   <button className="warn" onClick={() => act('/api/扳急停')}>扳急停</button>
@@ -132,22 +203,11 @@ export default function App() {
                 </>
               )}
             </div>
-            <table>
-              <thead>
-                <tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr>
-              </thead>
-              <tbody>
-                {rows.map((row, i) => (
-                  <tr key={i}>
-                    {cols.map((c) => <td key={c}>{String(row[c])}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <表格 rows={轨行} />
           </section>
         )}
 
-        {msg && <p className="msg">{msg}</p>}
+        {msg && <p className={`msg ${msg.startsWith('未成') || msg.startsWith('失败') ? 'badmsg' : ''}`}>{msg}</p>}
       </main>
 
       <nav className="dock">
